@@ -298,6 +298,52 @@ IMPORT
   "Unknown procedure" when those procedures are invoked.
 
 
+SOLIDS: FILL, BOX AND SHEETS (new in c18)
+-----------------------------------------
+
+FILL [ ... ]
+  Everything the turtle travels through inside the brackets becomes a solid,
+  coloured face (in the pen colour when the FILL ends). The pen can be up or down:
+  with the pen down you also get the outline.
+  Syntax:  FILL [ commands ]
+  Example:  SC RED FILL [REPEAT 5 [FD 60 RT 144]]
+  Example:  SC BLUE FILL [AR 360 40]          ; a filled circle
+
+BEGINFILL / ENDFILL  (short: BF / EF)
+  The same as FILL, written as a start and an end. A BEGINFILL with no ENDFILL
+  is filled when the program finishes.
+  Example:  SC GOLD BEGINFILL REPEAT 6 [FD 40 RT 60] ENDFILL
+
+BOX / BLOCK
+  Puts a solid cube of the given size centred on the turtle, lined up with the
+  way the turtle faces. The turtle does not move, so BOX n FD n builds in a row.
+  Syntax:  BOX size
+  Example:  REPEAT 5 [BOX 20 FD 20]                     ; a row of blocks
+  Example:  REPEAT 4 [REPEAT 4 [BOX 20 FD 20] BK 80 UP 90 FD 20 DN 90]   ; a wall
+
+SH / NSH  (long: SHEETS / NONSHEETS)
+  SH turns sheet mode on: every FD or arc draws a flat ribbon instead of a line.
+  NSH turns it off again.
+  Example:  SH REPEAT 9 [FD 40 UP 20] NSH
+
+SHW  (long: SHEETW)
+  Sheet width. SHW 0 (the start value) makes square sheets as wide as each step.
+  Example:  SH SHW 10 REPEAT 36 [FD 10 RT 10]
+
+SHSIDE  (long: SHEETSIDE)
+  Where the sheet sits on the turtle's path.
+  SHSIDE 0 = centred (the start value), SHSIDE 1 = it grows out to the right,
+  SHSIDE -1 = to the left. Numbers in between slide it part way.
+
+SHTURN  (long: SHEETTURN)
+  Tips the sheet around the turtle's heading, in degrees.
+  SHTURN 0 = lying flat to the turtle's sides, SHTURN 90 = standing up like a wall.
+  Example (a square room):  SH SHW 30 SHSIDE 1 SHTURN 90 REPEAT 4 [FD 60 RT 90] NSH
+
+  FILL, BOX and sheets are exported in OBJ (as faces), STL (filled shapes and sheets
+  get a small thickness so they can be printed) and Dots OBJ (a dot at each corner).
+
+
 MARKS AND POSITION
 ------------------
 

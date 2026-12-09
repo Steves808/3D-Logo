@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = "c17";
+  const VERSION = "c18";
   const $ = (id) => document.getElementById(id);
   const statusEl = $("status");
   const canvas = $("c");
@@ -92,6 +92,9 @@
   //   ball     { a, b (same point), ball: radius } (BALL)
   //   label    { a, b (same point), label: text }  (LABEL)
   //   snap     { ..., isSnapSpoke: true }          (SP)
+  //   faces    { a, b (turtle pos), faces: [[p,p,p...], ...], closed } (FILL / BOX, c18)
+  //            closed = true for BOX (a solid with outward faces), false for FILL (a thin skin)
+  //   tp       optional: where the turtle really was (a SHSIDE sheet is shifted off its path)
   // Each entry also carries: step (draw order, used by Watch), line (source line),
   // and, on the first copy only, R (turtle orientation right after it was drawn).
   let segments = [];
@@ -111,6 +114,8 @@
     for (let k = 0; k < symN; k++){
       const s = Object.assign({}, seg, { a: symRot(seg.a, k), b: symRot(seg.b, k), step, line: curLine });
       if (seg.sheet) s.sheet = symRot(seg.sheet, k);
+      if (seg.faces) s.faces = seg.faces.map(f => f.map(p => symRot(p, k)));
+      if (seg.tp) s.tp = symRot(seg.tp, k);
       if (k === 0) s.R = turtle.R;
       segments.push(s);
     }
@@ -122,6 +127,115 @@
   function addSheetSegment(a, b, color, width, half){
     pushSeg({ a, b, color, width, isSnapSpoke:false, sheet: half });
   }
+  // c18: the sheet's sideways vector (length w/2). SHTURN tips it around the heading
+  // (0 = flat to the turtle's sides, 90 = standing up like a wall, on the side UP 90 climbs
+  // towards, so SHTURN 90 walls and UP 90 stacks of BOXes agree); SHSIDE slides the sheet
+  // so it grows from the path to one side (1 = right, -1 = left, 0 = centred).
+  function sheetHalf(w){
+    let r = basisRight(turtle.R);
+    if (turtle.sheetTurn) r = matVec(rotAxis(basisForward(turtle.R), -turtle.sheetTurn * DEG), r);
+    return mul(r, w / 2);
+  }
+  function addTurtleSheet(a, b, w){
+    const h = sheetHalf(w);
+    const side = turtle.sheetSide || 0;
+    if (!side){ addSheetSegment(a, b, turtle.color, turtle.width, h); return; }
+    const o = mul(h, side);
+    pushSeg({ a: add(a, o), b: add(b, o), color: turtle.color, width: turtle.width, isSnapSpoke:false, sheet: h, tp: b });
+  }
+
+  // ---------- Solid faces (FILL and BOX, c18) ----------
+  const crossV = (a, b) => V(a.y*b.z - a.z*b.y, a.z*b.x - a.x*b.z, a.x*b.y - a.y*b.x);
+  // Newell normal: works for any polygon, even a slightly bent one. Length 1 (or 0 if degenerate).
+  function polyNormal(pts){
+    let nx = 0, ny = 0, nz = 0;
+    for (let i = 0; i < pts.length; i++){
+      const p = pts[i], q = pts[(i+1) % pts.length];
+      nx += (p.y - q.y) * (p.z + q.z);
+      ny += (p.z - q.z) * (p.x + q.x);
+      nz += (p.x - q.x) * (p.y + q.y);
+    }
+    const m = Math.hypot(nx, ny, nz);
+    return m > 1e-12 ? V(nx/m, ny/m, nz/m) : V(0,0,0);
+  }
+  // Split a polygon into triangles (ear clipping on its best-fit plane). Returns index
+  // triples that keep the polygon's own winding. Falls back to a fan if the shape is odd.
+  function polyTriangles(pts){
+    const n = pts.length;
+    if (n < 3) return [];
+    if (n === 3) return [[0,1,2]];
+    const N = polyNormal(pts);
+    const ax = Math.abs(N.x), ay = Math.abs(N.y), az = Math.abs(N.z);
+    // drop the axis the polygon faces most; keep the 2D winding the same as around N
+    let P;
+    if (az >= ax && az >= ay) P = N.z >= 0 ? (p => [p.x, p.y]) : (p => [p.y, p.x]);
+    else if (ax >= ay)        P = N.x >= 0 ? (p => [p.y, p.z]) : (p => [p.z, p.y]);
+    else                      P = N.y >= 0 ? (p => [p.z, p.x]) : (p => [p.x, p.z]);
+    const q = pts.map(P);
+    const cr = (a, b, c) => (q[b][0]-q[a][0])*(q[c][1]-q[a][1]) - (q[b][1]-q[a][1])*(q[c][0]-q[a][0]);
+    const inside = (p, a, b, c) => cr(a,b,p) >= -1e-12 && cr(b,c,p) >= -1e-12 && cr(c,a,p) >= -1e-12;
+    const idx = [...Array(n).keys()];
+    const out = [];
+    let guard = n * n;
+    while (idx.length > 3 && guard-- > 0){
+      let cut = false;
+      for (let k = 0; k < idx.length; k++){
+        const a = idx[(k + idx.length - 1) % idx.length], b = idx[k], c = idx[(k+1) % idx.length];
+        if (cr(a, b, c) <= 1e-12) continue;          // not convex here
+        let ear = true;
+        for (const j of idx){
+          if (j === a || j === b || j === c) continue;
+          if (inside(j, a, b, c)){ ear = false; break; }
+        }
+        if (!ear) continue;
+        out.push([a, b, c]); idx.splice(k, 1); cut = true; break;
+      }
+      if (!cut) break;
+    }
+    if (idx.length === 3) out.push([idx[0], idx[1], idx[2]]);
+    else for (let k = 1; k + 1 < idx.length; k++) out.push([idx[0], idx[k], idx[k+1]]);   // fallback fan
+    return out;
+  }
+
+  // FILL: every open fill collects the points the turtle passes through (pen up or down).
+  let fillStack = [];
+  function notePos(){
+    for (const pts of fillStack){
+      const l = pts[pts.length - 1], p = turtle.pos;
+      if (!l || Math.hypot(p.x-l.x, p.y-l.y, p.z-l.z) > 1e-9) pts.push(V(p.x, p.y, p.z));
+    }
+  }
+  function finishFill(pts){
+    if (pts.length > 1){
+      const f = pts[0], l = pts[pts.length - 1];
+      if (Math.hypot(f.x-l.x, f.y-l.y, f.z-l.z) < 1e-6) pts.pop();     // back where it started
+    }
+    if (pts.length < 3) return;                                        // nothing to fill
+    pushSeg({ a: turtle.pos, b: turtle.pos, color: turtle.color, width: turtle.width,
+              isSnapSpoke:false, faces: [pts], closed:false });
+  }
+  // BOX size: a solid cube centred on the turtle, lined up with the way it faces.
+  function addBox(size){
+    const h = size / 2, c = turtle.pos;
+    const f = mul(basisForward(turtle.R), h), r = mul(basisRight(turtle.R), h), u = mul(basisUp(turtle.R), h);
+    const P = (i, j, k) => add(add(add(c, mul(r, i)), mul(u, j)), mul(f, k));
+    const quads = [
+      [P(-1,-1,-1), P(-1,-1, 1), P(-1, 1, 1), P(-1, 1,-1)],
+      [P( 1,-1,-1), P( 1, 1,-1), P( 1, 1, 1), P( 1,-1, 1)],
+      [P(-1,-1,-1), P( 1,-1,-1), P( 1,-1, 1), P(-1,-1, 1)],
+      [P(-1, 1,-1), P(-1, 1, 1), P( 1, 1, 1), P( 1, 1,-1)],
+      [P(-1,-1,-1), P(-1, 1,-1), P( 1, 1,-1), P( 1,-1,-1)],
+      [P(-1,-1, 1), P( 1,-1, 1), P( 1, 1, 1), P(-1, 1, 1)],
+    ].map(q => {
+      // make every face point outward, whichever way the turtle's axes are handed
+      const m = mul(add(add(q[0], q[1]), add(q[2], q[3])), 0.25);
+      const N = polyNormal(q), out = sub(m, c);
+      return (N.x*out.x + N.y*out.y + N.z*out.z) < 0 ? q.reverse() : q;
+    });
+    pushSeg({ a: c, b: c, color: turtle.color, width: turtle.width, isSnapSpoke:false, faces: quads, closed:true });
+  }
+  // All the corner points of a faces entry.
+  function facePoints(s){ const o = []; for (const f of s.faces) for (const p of f) o.push(p); return o; }
   function addSnapSpokeSegment(a, b, color, width){
     // spokes from SP should NOT become snap geometry
     pushSeg({ a, b, color, width, isSnapSpoke:true });
@@ -137,6 +251,7 @@
   const sbs = { depth: 4, size: 100 };
   const isSbs = () => uiLook === "sbs" || uiLook === "sbsx";
   let ghostSegs = [];       // quest target shape, drawn faintly
+  const LIGHT = norm(V(0.35, 0.85, 0.40));   // direction the light comes from, for FILL / BOX shading
   let confetti = [];
 
   // ---------- Camera ----------
@@ -254,6 +369,20 @@
         const q = [projector(sub(s.a,hv)), projector(add(s.a,hv)), projector(add(s.b,hv)), projector(sub(s.b,hv))];
         if (q[0].z < 1 || q[1].z < 1 || q[2].z < 1 || q[3].z < 1) continue;
         drawn.push({ k:1, q, color:s.color, z:(q[0].z+q[1].z+q[2].z+q[3].z)/4 });
+      } else if (s.faces){
+        // FILL / BOX faces, lit from above so solids read as 3D
+        if (!s.fn) s.fn = s.faces.map(polyNormal);
+        for (let fi = 0; fi < s.faces.length; fi++){
+          const q = s.faces[fi].map(projector);
+          if (q.some(p => p.z < 1)) continue;
+          const N = s.fn[fi], lit = Math.abs(N.x*LIGHT.x + N.y*LIGHT.y + N.z*LIGHT.z);
+          let z = 0, zmax = -Infinity;
+          for (const p of q){ z += p.z; if (p.z > zmax) zmax = p.z; }
+          z /= q.length;
+          // a flat FILL sorts by its farthest corner so its own outline is drawn over it
+          drawn.push({ k:4, q, color:s.color, closed:s.closed, shade: s.closed ? 0.45 + 0.55*lit : 0.72 + 0.28*lit,
+                       z: s.closed ? z : zmax });
+        }
       } else if (s.ball){
         const c = projector(s.a);
         if (c.z < 1) continue;
@@ -288,6 +417,23 @@
           outCtx.strokeStyle = "rgba(0,0,0,0.18)";
           outCtx.stroke();
         }
+        continue;
+      }
+      if (s.k === 4){
+        outCtx.beginPath();
+        outCtx.moveTo(s.q[0].x, s.q[0].y);
+        for (let k = 1; k < s.q.length; k++) outCtx.lineTo(s.q[k].x, s.q[k].y);
+        outCtx.closePath();
+        outCtx.fillStyle = s.color;
+        if (glow){
+          outCtx.globalCompositeOperation = "lighter"; outCtx.globalAlpha = 0.55;
+          outCtx.fill();
+          outCtx.globalCompositeOperation = "source-over"; outCtx.globalAlpha = 1;
+          continue;
+        }
+        outCtx.fill();
+        if (s.shade < 0.999){ outCtx.fillStyle = "rgba(0,0,0," + (1 - s.shade).toFixed(3) + ")"; outCtx.fill(); }
+        if (s.closed){ outCtx.lineWidth = 1; outCtx.strokeStyle = "rgba(0,0,0,0.35)"; outCtx.stroke(); }
         continue;
       }
       if (s.k === 2){
@@ -338,7 +484,7 @@
       const step = segments[i].step;
       while (i > 0 && segments[i-1].step === step) i--;
       const s = segments[i];
-      return { pos: s.b, R: s.R || I3(), penDown:true, color: s.color };
+      return { pos: s.tp || s.b, R: s.R || I3(), penDown:true, color: s.color };
     }
     return { pos: turtle.pos, R: turtle.R, penDown: turtle.penDown, color: turtle.color };
   }
@@ -505,6 +651,7 @@
     };
     for (const s of segments){
       if (s.sheet){ for (const p of [sub(s.a,s.sheet), add(s.a,s.sheet), add(s.b,s.sheet), sub(s.b,s.sheet)]) grow(p, 0); }
+      else if (s.faces){ for (const p of facePoints(s)) grow(p, 0); }
       else { grow(s.a, s.ball || 0); grow(s.b, s.ball || 0); }
     }
     for (const s of ghostSegs){ grow(s.a, 0); grow(s.b, 0); }
@@ -519,7 +666,7 @@
 
   // ---------- Turtle + vars + marks + procedures ----------
   function makeTurtle(){
-    return { pos: V(0,0,0), R: I3(), penDown:true, color:"#ffffff", width:1.5, sheets:false, sheetW:0 };
+    return { pos: V(0,0,0), R: I3(), penDown:true, color:"#ffffff", width:1.5, sheets:false, sheetW:0, sheetSide:0, sheetTurn:0 };
   }
   let turtle = makeTurtle();
 
@@ -536,7 +683,9 @@
       color: String(t.color),
       width: +t.width,
       sheets: !!t.sheets,
-      sheetW: +t.sheetW || 0
+      sheetW: +t.sheetW || 0,
+      sheetSide: +t.sheetSide || 0,
+      sheetTurn: +t.sheetTurn || 0
     };
   }
 
@@ -657,20 +806,26 @@
     FORWARD:"FD", BACK:"BK", BACKWARD:"BK", LEFT:"LT", RIGHT:"RT",
     PENUP:"PU", PENDOWN:"PD", HIDETURTLE:"HT", SHOWTURTLE:"ST",
     SYM:"SYMMETRY", SPHERE3D:"BALL", SAY:"PRINT", BACKGROUND:"BG",
-    ARCRIGHT:"AR", ARCLEFT:"AL", ARCUP:"AU", ARCDOWN:"AD"
+    ARCRIGHT:"AR", ARCLEFT:"AL", ARCUP:"AU", ARCDOWN:"AD",
+    // c18
+    SH:"SHEETS", NSH:"NONSHEETS", SHW:"SHEETW", SHEETSIDE:"SHSIDE", SHEETTURN:"SHTURN",
+    BLOCK:"BOX", BF:"BEGINFILL", EF:"ENDFILL"
   };
   // Commands added in cu16. If a program (or an earlier run) defines its own procedure with
   // one of these names, the procedure wins — so older scripts keep working unchanged.
   const NEW_KEYWORDS = new Set([
     "FORWARD","BACK","BACKWARD","LEFT","RIGHT","PENUP","PENDOWN","HIDETURTLE","SHOWTURTLE","HT","ST",
     "COLOR","SETPC","BG","BACKGROUND","HUE","BALL","SPHERE3D","LABEL","PRINT","SAY","NOTE","REST","TEMPO",
-    "SYMMETRY","SYM","GLOW","GRID","FOR","WHILE","SLIDER"
+    "SYMMETRY","SYM","GLOW","GRID","FOR","WHILE","SLIDER",
+    // c18 (the corpus has "to sh", so these must give way to a user's own procedure)
+    "SH","NSH","SHW","SHSIDE","SHEETSIDE","SHTURN","SHEETTURN","BOX","BLOCK","FILL","BEGINFILL","ENDFILL","BF","EF"
   ]);
   const KNOWN_COMMANDS = [
     "FD","BK","LT","RT","UP","DN","RL","RR","AR","AL","AU","AD","PU","PD","HOME","CENTER","CS","CLEAR",
     "SC","SETCOLOR","COLOR","WIDTH","MAKE","REPEAT","RPT","IF","ELSE","TO","END","STOP","OMARK","GOTO","SP",
     "SHEETS","NONSHEETS","SHEETW","PICK","RANDOM","FORWARD","BACK","LEFT","RIGHT","PENUP","PENDOWN",
-    "HT","ST","BG","HUE","BALL","LABEL","PRINT","NOTE","REST","TEMPO","SYMMETRY","GLOW","GRID","FOR","WHILE","SLIDER"
+    "HT","ST","BG","HUE","BALL","LABEL","PRINT","NOTE","REST","TEMPO","SYMMETRY","GLOW","GRID","FOR","WHILE","SLIDER",
+    "SH","NSH","SHW","SHSIDE","SHTURN","BOX","FILL","BEGINFILL","ENDFILL"
   ];
 
   // arities = map of procedure name → number of colon-params it declares.
@@ -795,9 +950,18 @@
         continue;
       }
 
+      // FILL [ ... ]   (c18) — the path drawn inside the brackets becomes a solid face
+      if (tok === "FILL" && !shadowed){
+        if (tokens[i+1] !== "[") throw parseError("FILL looks like:  FILL [ REPEAT 4 [FD 50 RT 90] ]", tokens, i);
+        const inner = parseBlock(tokens, i+2, arities);
+        put({ op:"FILL", body: inner.block }, at);
+        i = inner.next;
+        continue;
+      }
+
       // no-arg ops
       if (["PU","PD","HOME","CENTER","CS","CLEAR","STOP"].includes(tok) ||
-          (!shadowed && ["HT","ST","REST"].includes(tok))){
+          (!shadowed && ["HT","ST","REST","BEGINFILL","ENDFILL"].includes(tok))){
         put({ op: tok }, at);
         i += 1;
         continue;
@@ -847,7 +1011,7 @@
 
       // one-arg ops (value token allowed)
       const oneArgOps = ["FD","BK","LT","RT","UP","DN","RL","RR","WIDTH","OMARK","GOTO","PAUSE","SLY","SP","SHEETW"];
-      const newOneArgOps = ["BALL","HUE","SYMMETRY","GLOW","GRID","NOTE","TEMPO"];
+      const newOneArgOps = ["BALL","HUE","SYMMETRY","GLOW","GRID","NOTE","TEMPO","SHSIDE","SHTURN","BOX"];
       if (oneArgOps.includes(tok) || (!shadowed && newOneArgOps.includes(tok))){
         const pv = parseValueToken(tokens, i+1);
         if (pv.value == null || pv.value === "]") throw parseError(tokens[i] + " needs a number after it", tokens, i);
@@ -1334,6 +1498,7 @@
         case "CENTER":
           turtle = makeTurtle();
           cam.panX = 0; cam.panY = 0;
+          if (fillStack.length) notePos();
           break;
 
         case "PU":
@@ -1415,8 +1580,51 @@
 
         case "SHEETW": {
           const w = resolveNumber(ins.arg);
-          if (!Number.isFinite(w) || w < 0) throw new Error("SHEETW needs a width >= 0 (0 = square sheets)");
+          if (!Number.isFinite(w) || w < 0) throw new Error("SHW needs a width >= 0 (0 = square sheets)");
           turtle.sheetW = w;
+          break;
+        }
+
+        case "SHSIDE": {
+          const v = resolveNumber(ins.arg);
+          if (!Number.isFinite(v)) throw new Error("SHSIDE needs a number: 1 = right, 0 = middle, -1 = left");
+          turtle.sheetSide = clamp(v, -1, 1);
+          break;
+        }
+
+        case "SHTURN": {
+          const v = resolveNumber(ins.arg);
+          if (!Number.isFinite(v)) throw new Error("SHTURN needs an angle: 0 = flat, 90 = standing up");
+          turtle.sheetTurn = v;
+          break;
+        }
+
+        case "BOX": {
+          const n = resolveNumber(ins.arg);
+          if (Number.isFinite(n) && n > 0) addBox(n);
+          break;
+        }
+
+        case "BEGINFILL":
+          if (fillStack.length >= 32) throw new Error("Too many BEGINFILLs without ENDFILL");
+          fillStack.push([V(turtle.pos.x, turtle.pos.y, turtle.pos.z)]);
+          break;
+
+        case "ENDFILL":
+          if (!fillStack.length) throw new Error("ENDFILL without a BEGINFILL before it");
+          finishFill(fillStack.pop());
+          break;
+
+        case "FILL": {
+          if (fillStack.length >= 32) throw new Error("Too many FILLs inside each other");
+          fillStack.push([V(turtle.pos.x, turtle.pos.y, turtle.pos.z)]);
+          try { execBlock(ins.body, safety); }
+          catch(e){
+            const pts = fillStack.pop();
+            if (e === _STOP) finishFill(pts);
+            throw e;
+          }
+          finishFill(fillStack.pop());
           break;
         }
 
@@ -1453,6 +1661,7 @@
           const m = marks[key];
           if (!m) throw new Error("No mark named: " + key + suggestFor(key, Object.keys(marks)));
           turtle = cloneTurtle(m);
+          if (fillStack.length) notePos();
           break;
         }
 
@@ -1469,9 +1678,10 @@
           if (turtle.penDown){
             if (turtle.sheets){
               const w = turtle.sheetW > 0 ? turtle.sheetW : Math.abs(dist); // default: square sheet
-              addSheetSegment(a, b, turtle.color, turtle.width, mul(basisRight(turtle.R), w/2));
+              addTurtleSheet(a, b, w);
             } else addDrawnSegment(a, b, turtle.color, turtle.width);
           }
+          if (fillStack.length) notePos();
           break;
         }
 
@@ -1527,9 +1737,10 @@
               if (turtle.sheets){
                 // arcs become a curved ribbon; width = SHEETW, or the arc radius if SHEETW is 0
                 const w = turtle.sheetW > 0 ? turtle.sheetW : radius;
-                addSheetSegment(a, b, turtle.color, turtle.width, mul(basisRight(turtle.R), w/2));
+                addTurtleSheet(a, b, w);
               } else addDrawnSegment(a, b, turtle.color, turtle.width);
             }
+            if (fillStack.length) notePos();
           }
           break;
         }
@@ -1547,7 +1758,7 @@
           let bestHit = null;
 
           for (const s of segments) {
-            if (s.isSnapSpoke) continue;
+            if (s.isSnapSpoke || s.faces) continue;
             const hit = closestRaySegment(o, d, s.a, s.b);
             if (!hit) continue;
             if (hit.t <= 0 || hit.t > maxDist) continue;
@@ -1562,6 +1773,7 @@
           if (bestHit) {
             if (turtle.penDown) addSnapSpokeSegment(o, bestHit, turtle.color, turtle.width);
             turtle.pos = V(bestHit.x, bestHit.y, bestHit.z);
+            if (fillStack.length) notePos();
           }
           break;
         }
@@ -1602,10 +1814,12 @@
   // Parse + execute. Returns null on success or the Error (with .line set) on failure.
   function execSource(src, ast){
     symN = 1; scene = defaultScene(); repStack.length = 0; curLine = 0; tempoBpm = 120;
-    sliderSeen = []; events = []; _rs = _seed;
-    try { execBlock(ast || parseProgram(src), { stepsLeft: 800000 }); }
+    sliderSeen = []; events = []; _rs = _seed; fillStack = [];
+    // a BEGINFILL that never met its ENDFILL is filled when the program ends
+    const closeFills = () => { while (fillStack.length) finishFill(fillStack.pop()); };
+    try { execBlock(ast || parseProgram(src), { stepsLeft: 800000 }); closeFills(); }
     catch(e){
-      if (e === _STOP) return null;           // top-level STOP ends the program normally
+      if (e === _STOP){ closeFills(); return null; }   // top-level STOP ends the program normally
       const err = e instanceof Error ? e : new Error(String(e));
       if (e instanceof RangeError && /call stack/i.test(e.message || ""))
         err.message = "Stopped: a procedure keeps calling itself (add an IF ... [STOP])";
@@ -1675,6 +1889,7 @@
 
   // Points that bound a segment: its ends, or the 4 corners for a SHEETS rectangle.
   function segmentPoints(s){
+    if (s.faces) return facePoints(s);
     if (!s.sheet) return [s.a, s.b];
     const h = s.sheet;
     return [sub(s.a,h), add(s.a,h), add(s.b,h), sub(s.b,h)];
@@ -1758,7 +1973,7 @@
     const bb = { minX:Infinity, minY:Infinity, minZ:Infinity, maxX:-Infinity, maxY:-Infinity, maxZ:-Infinity };
     let maxR = 0;
     for (const s of drawSegs){
-      const r = s.sheet ? 0 : s.ball ? s.ball : Math.max(minRadius, Number(s.width ?? 1) * widthToRadius);
+      const r = (s.sheet || s.faces) ? 0 : s.ball ? s.ball : Math.max(minRadius, Number(s.width ?? 1) * widthToRadius);
       if (r > maxR) maxR = r;
       for (const p of segmentPoints(s)){
         if (p.x < bb.minX) bb.minX = p.x; if (p.x > bb.maxX) bb.maxX = p.x;
@@ -1802,6 +2017,7 @@
     emit(`# material mode: ${materialMode}${writeUV ? " (planar UVs on X-Y plane, no .mtl)" : ""}\n`);
     emit(`# bounding box (OBJ units): ${f6(sizeScaled.x)} x ${f6(sizeScaled.y)} x ${f6(sizeScaled.z)}\n`);
     emit(`# sheets: ${drawSegs.filter(q=>q.sheet).length}${writeUV ? `, sheet UVs: ${sheetUV}` : ""}\n`);
+    emit(`# fills: ${drawSegs.filter(q=>q.faces && !q.closed).length}, boxes: ${drawSegs.filter(q=>q.faces && q.closed).length}\n`);
     emit(`# segments: ${drawSegs.length}, sides per tube: ${sides}, materials: ${groups.size}${quantized ? " (colors quantized to 216-color palette)" : ""}\n`);
     if (writeMtl) emit(`mtllib ${mtlFilename}\n`);
     let vCount = 0;
@@ -1894,11 +2110,25 @@
       sheetCount++;
     }
 
+    // FILL / BOX faces (c18). A BOX is a closed solid: one side, facing out.
+    // A FILL is a skin with no thickness: written double-sided (separate vertices, like sheets).
+    function addFacesMesh(s){
+      for (const poly of s.faces){
+        const tris = polyTriangles(poly);
+        const fi = poly.map(p => addVertex(p));
+        for (const [a,b,c] of tris) addFace(fi[a], fi[b], fi[c]);
+        if (s.closed) continue;
+        const bi = poly.map(p => addVertex(p));
+        for (const [a,b,c] of tris) addFace(bi[a], bi[c], bi[b]);
+      }
+    }
+
     for (const [color, segs] of groups){
       if (writeMtl) emit(`\nusemtl ${colorToMtlName.get(color)}\n`);
       for (const s of segs){
         if (s.ball){ addSphereMesh(s.a, s.ball); continue; }
         if (s.sheet){ addSheetQuad(s); continue; }
+        if (s.faces){ addFacesMesh(s); continue; }
         const w = Number(s.width ?? 1);
         const r = Math.max(minRadius, w * widthToRadius);
         // Coordinates and radius are scaled together by scaling generated vertices in addVertex().
@@ -1923,7 +2153,7 @@
     for (const s of segments){
       if (s.isSnapSpoke || s.label != null) continue;
       n++;
-      const r = s.sheet ? 0 : s.ball ? s.ball : Math.max(minRadius, Number(s.width ?? 1) * widthToRadius); if (r>maxR) maxR=r;
+      const r = (s.sheet || s.faces) ? 0 : s.ball ? s.ball : Math.max(minRadius, Number(s.width ?? 1) * widthToRadius); if (r>maxR) maxR=r;
       for (const p of segmentPoints(s)){
         if (p.x<minX)minX=p.x; if (p.x>maxX)maxX=p.x; if (p.y<minY)minY=p.y; if (p.y>maxY)maxY=p.y; if (p.z<minZ)minZ=p.z; if (p.z>maxZ)maxZ=p.z;
       }
@@ -2006,6 +2236,7 @@
     for (const [color, segList] of groups){
       obj += `\nusemtl ${colorToMtlName.get(color)}\n`;
       for (const s of segList){
+        if (s.faces){ for (const p of facePoints(s)) placeDot(p.x, p.y, p.z); continue; }   // a dot at each corner
         const segLen = Math.hypot(s.b.x-s.a.x, s.b.y-s.a.y, s.b.z-s.a.z);
         const count = Math.max(1, Math.round(segLen * dotDensity));
         for (let i = 0; i < count; i++){
@@ -2167,11 +2398,27 @@
       }
     }
 
+    // FILL → closed slab (2 × tube radius thick) so it can be printed; BOX → its own faces.
+    function addFaceSolid(s, r){
+      for (const poly of s.faces){
+        const tris = polyTriangles(poly);
+        if (s.closed){ for (const [a,b,c] of tris) addTri(poly[a], poly[b], poly[c]); continue; }
+        const n = mul(polyNormal(poly), r);
+        const T = poly.map(p => add(p, n)), B = poly.map(p => sub(p, n));
+        for (const [a,b,c] of tris){ addTri(T[a],T[b],T[c]); addTri(B[a],B[c],B[b]); }
+        for (let i = 0; i < poly.length; i++){
+          const j = (i+1) % poly.length;
+          addTri(B[i],B[j],T[j]); addTri(B[i],T[j],T[i]);
+        }
+      }
+    }
+
     for (const s of drawSegs){
       const w = Number(s.width ?? 1);
       const r = Math.max(minRadius, (Number.isFinite(w) ? w : 1) * widthToRadius);
       if (s.ball){ for (const t of sphereTris(s.a, s.ball)) addTri(t[0], t[1], t[2]); continue; }
       if (s.sheet){ addSlab(s, r); continue; }
+      if (s.faces){ addFaceSolid(s, r); continue; }
       addCylinder(s.a, s.b, r, sides, capEnds);
     }
 
@@ -2412,7 +2659,7 @@
                    vars: Object.assign({}, vars), marks: Object.assign({}, marks), procs: Object.assign({}, procs) };
     resetWorld();
     const err = execSource(src);
-    const out = err ? [] : segments.filter(s => !s.isSnapSpoke && s.label == null);
+    const out = err ? [] : segments.filter(s => !s.isSnapSpoke && s.label == null && !s.faces);
     segments = keep.segments; stepCounter = keep.stepCounter; events = keep.events; turtle = keep.turtle;
     symN = keep.symN; scene = keep.scene; sliderSeen = keep.sliderSeen; _seed = keep.seed; _rs = keep.rs;
     usesTime = keep.usesTime; tempoBpm = keep.tempoBpm;
@@ -2448,7 +2695,7 @@
   }
   // 0..1 — how closely the drawing matches the quest target (colour and draw order don't matter).
   function questScore(){
-    const mine = segments.filter(s => !s.isSnapSpoke && s.label == null);
+    const mine = segments.filter(s => !s.isSnapSpoke && s.label == null && !s.faces);
     if (!mine.length || !ghostSegs.length || mine.length > 6000) return 0;
     return Math.min(coverage(ghostSegs, mine, 2.5), coverage(mine, ghostSegs, 2.5));
   }
