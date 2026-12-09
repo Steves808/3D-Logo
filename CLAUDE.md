@@ -52,6 +52,29 @@ Key commands: `FD`/`BK` (move), `LT`/`RT` (yaw), `UP`/`DN` (pitch), `RL`/`RR` (r
 
 Pure functions, no classes: `V(x,y,z)`, `add/sub/mul`, `I3/matMul/matVec`, `rotAxis`, `norm`.
 
+## Current status (2026-12-09) — c18 "fill and blocks"
+
+c18 is c17 plus solid shapes. Branch `c18` (from `cu16`, which holds c17). Everything c17 drew
+still draws identically: checked against all 540 blocks in examples.txt / test-suite.txt /
+logo-corpus.txt (same segment count and coordinates for every one).
+
+| What | Commands | Where to look |
+|---|---|---|
+| Filled faces | `FILL [ ... ]`, `BEGINFILL`/`ENDFILL` (`BF`/`EF`). Every point the turtle passes through (pen up or down; FD/BK, arcs, SP, GOTO, HOME) is collected in `fillStack`; the end makes one polygon in the pen colour. An unclosed BEGINFILL is filled when the program ends. | `notePos`, `finishFill`, `execSource` (`closeFills`) |
+| Blocks | `BOX n` / `BLOCK n`: solid cube centred on the turtle, aligned with its axes; turtle does not move. Faces are forced outward. | `addBox` |
+| Sheets | `SH`/`NSH`/`SHW` short names for SHEETS/NONSHEETS/SHEETW; `SHSIDE n` (-1..1: sheet grows from the path to the left/right), `SHTURN deg` (tips the sheet around the heading; 90 = wall on the side UP 90 climbs). | `sheetHalf`, `addTurtleSheet` |
+
+Data model: a `faces` entry is `{ a=b=turtle pos, faces:[[p..]..], closed }` (closed = BOX).
+`tp` on a SHSIDE sheet keeps the real turtle position for Watch. Drawing: `k:4` items in
+`drawSceneToContext`, lit by `LIGHT`; a FILL sorts by its farthest corner so its own outline draws
+on top. Triangulation for export: `polyTriangles` (ear clipping on the Newell plane, fan fallback —
+self-crossing paths like a star fill correctly on screen but export as a fan).
+Exports: OBJ (BOX one-sided, FILL double-sided), STL (FILL becomes a slab 2 × tube radius thick),
+Dots OBJ (a dot per corner). Faces are left out of SP snapping and quest scoring.
+All new names are in `NEW_KEYWORDS`, so a program's own `to sh` (7 in the corpus) still wins.
+Not done: `batch-export.js` still has the cu15 dialect. Observation: in this world UP 90 moves
+toward -Y, which is down on screen in the default view (true since before c17; not changed).
+
 ## Current status (2026-11-14) — c17 (was cu16) "learn to code" upgrade
 
 **Naming:** this build is **c17**. It was called cu16 while in progress (the "u" stood for Unity); "cu16" below means the same code. `index.html` and `logo3d.html` are the clean menu layout (Run/Watch/Step/Clear + Learn, View, Share, Export); the older three-row layout is gone.

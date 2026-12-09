@@ -221,3 +221,37 @@ for i 1 5 [
   hue i*60 ball 3+i
   sc white label i ]
 /////////////////////////
+;Filled star (c18)
+sc red fill [repeat 5 [fd 80 rt 144]]
+/////////////////////////
+;Rainbow flower of filled petals (c18)
+repeat 12 [hue repcount*30 fill [ar 90 60 rt 90 ar 90 60 rt 90] rt 30]
+/////////////////////////
+;Block tower (c18)
+for f 1 8 [
+  hue f*40
+  repeat 4 [repeat 4 [box 20 fd 20] rt 90]
+  pu up 90 fd 20 dn 90 pd
+]
+/////////////////////////
+;Block checkerboard (c18)
+make r 0
+repeat 8 [
+  omark row
+  repeat 8 [
+    if (repcount + :r) % 2 = 0 [sc white] else [sc black]
+    box 20 fd 20
+  ]
+  goto row rt 90 fd 20 lt 90
+  make r = :r + 1
+]
+/////////////////////////
+;Sheet room with walls (c18)
+sc cyan sh shw 40 shside 1 shturn 90
+repeat 4 [fd 100 rt 90]
+nsh sc gold fill [repeat 4 [fd 100 rt 90]]
+/////////////////////////
+;Twisting ribbon (c18)
+sh shw 20
+repeat 180 [hue repcount*2 shturn repcount*4 fd 5 rt 4]
+nsh
